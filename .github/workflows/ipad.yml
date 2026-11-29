@@ -36,8 +36,8 @@ jobs:
           app=DerivedDataDevice/Build/Products/Debug-iphoneos/KoharuPad.app
           test -x "$app/KoharuPad"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
-          xcrun lipo -verify_arch arm64 "$app/KoharuPad"
-          xcrun vtool -show-build "$app/KoharuPad" | awk '$1 == "platform" && $2 == "IOS" { found = 1 } END { exit !found }'
+          xcrun lipo "$app/KoharuPad" -verify_arch arm64
+          xcrun vtool -show-build "$app/KoharuPad" | tee /dev/stderr | awk '$1 == "platform" && $2 == "IOS" { found = 1 } END { exit !found }'
           mkdir -p build/Payload
           ditto "$app" build/Payload/KoharuPad.app
           ditto -c -k --norsrc --keepParent build/Payload build/KoharuPad-unsigned.ipa
