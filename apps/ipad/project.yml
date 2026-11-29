@@ -1,8 +1,7 @@
 name: KoharuPad
 packages:
   ONNXRuntime:
-    url: https://github.com/microsoft/onnxruntime-swift-package-manager
-    exactVersion: 1.24.2
+    path: Vendor/onnxruntime-spm
 options:
   bundleIdPrefix: dev.flowerfx
   deploymentTarget:

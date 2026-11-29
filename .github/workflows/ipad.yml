@@ -1,0 +1,49 @@
+name: Build Koharu for iPad
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ipad-build]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/ipad
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare the Xcode project
+        run: |
+          brew install xcodegen
+          python3 scripts/bootstrap.py
+      - name: Build for a physical iPad
+        run: |
+          xcodebuild -project KoharuPad.xcodeproj -scheme KoharuPad \
+            -configuration Debug -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedDataDevice \
+            -clonedSourcePackagesDirPath Vendor/Packages \
+            CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO build
+      - name: Package the unsigned IPA
+        run: |
+          set -o pipefail
+          app=DerivedDataDevice/Build/Products/Debug-iphoneos/KoharuPad.app
+          test -x "$app/KoharuPad"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
+          xcrun lipo -verify_arch arm64 "$app/KoharuPad"
+          xcrun vtool -show-build "$app/KoharuPad" | awk '$1 == "platform" && $2 == "IOS" { found = 1 } END { exit !found }'
+          mkdir -p build/Payload
+          ditto "$app" build/Payload/KoharuPad.app
+          ditto -c -k --norsrc --keepParent build/Payload build/KoharuPad-unsigned.ipa
+          unzip -tq build/KoharuPad-unsigned.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: KoharuPad-unsigned
+          path: apps/ipad/build/KoharuPad-unsigned.ipa
+          if-no-files-found: error
