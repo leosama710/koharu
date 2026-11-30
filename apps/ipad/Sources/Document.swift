@@ -95,23 +95,38 @@ struct Chapter: Codable, Identifiable {
     var target: String
     var pages: [MangaPage]
     var readPage = 0
+    var scanlationGroups: [String]?
 }
-struct SourceChapter: Codable {
+struct SourceChapter: Codable, Sendable {
     var url: String
     var title: String
     var images: [String]
+    var scanlationGroups: [String]?
+
     func validated() throws -> Self {
+        let mangaDex = MangaDex.chapterID(url) != nil
+        let identities = mangaDex ? images.compactMap(MangaDex.imageIdentity) : images
         guard Self.isSource(url), !images.isEmpty, images.count <= 500,
-              Set(images).count == images.count, images.allSatisfy(Self.isImage) else {
-            throw AppError.message(L("Open a Rawkuma chapter containing manga pages."))
+              Set(identities).count == images.count, images.allSatisfy({ Self.isImage($0, for: url) }) else {
+            throw AppError.message(L(mangaDex ? "Open a MangaDex chapter containing manga pages." : "Open a Rawkuma chapter containing manga pages."))
         }
         return self
     }
     static func isSource(_ value: String) -> Bool {
+        isRawkuma(value) || MangaDex.chapterID(value) != nil
+    }
+    static func isRawkuma(_ value: String) -> Bool {
         guard let url = URL(string: value) else { return false }
         return url.scheme == "https" && ["rawkuma.net", "www.rawkuma.net"].contains(url.host ?? "") && url.port == nil && url.user == nil && url.password == nil
     }
     static func isImage(_ value: String) -> Bool {
+        isRawkumaImage(value) || MangaDex.imageIdentity(value) != nil
+    }
+    static func isImage(_ value: String, for source: String) -> Bool {
+        if isRawkuma(source) { return isRawkumaImage(value) }
+        return MangaDex.chapterID(source) != nil && MangaDex.imageIdentity(value) != nil
+    }
+    static func isRawkumaImage(_ value: String) -> Bool {
         guard let url = URL(string: value) else { return false }
         return url.scheme == "https" && url.host == "cdn.rawkuma.com" && url.port == nil && url.user == nil && url.password == nil && url.path != "/"
     }

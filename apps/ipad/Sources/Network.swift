@@ -37,29 +37,67 @@ final class RedirectBoundary: NSObject, URLSessionTaskDelegate, @unchecked Senda
 }
 
 actor SourceImages {
-    private let session: URLSession = {
+    private static let rawkumaSession = makeSession(setCookies: true) {
+        SourceChapter.isRawkumaImage($0.absoluteString)
+    }
+    private static let mangaDexSession = makeSession(setCookies: false) { _ in false }
+    private let source: SourceChapter
+    private let mangaDexChapter: UUID?
+    private let session: URLSession
+    private var reassignedURLs: [String: String]?
+
+    init(source: SourceChapter) {
+        self.source = source
+        let mangaDexChapter = MangaDex.chapterID(source.url)
+        self.mangaDexChapter = mangaDexChapter
+        session = mangaDexChapter == nil ? Self.rawkumaSession : Self.mangaDexSession
+    }
+
+    private static func makeSession(setCookies: Bool, redirects: @escaping @Sendable (URL) -> Bool) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 90
-        return URLSession(configuration: config, delegate: RedirectBoundary { SourceChapter.isImage($0.absoluteString) }, delegateQueue: nil)
-    }()
-    func fetch(url: String, referer: String, chapter: UUID, previous: MangaPage?, revalidate: Bool, disk: LibraryDisk) async throws -> MangaPage {
-        guard SourceChapter.isImage(url), SourceChapter.isSource(referer), let address = URL(string: url) else { throw AppError.message(L("Invalid source image")) }
+        config.httpShouldSetCookies = setCookies
+        // MangaDex gives the app the exact assigned image URL. A volunteer
+        // node cannot redirect the app to a different origin.
+        return URLSession(configuration: config, delegate: RedirectBoundary(redirects), delegateQueue: nil)
+    }
+
+    func fetch(url: String, chapter: UUID, previous: MangaPage?, revalidate: Bool, disk: LibraryDisk) async throws -> MangaPage {
+        let identity = MangaDex.imageIdentity(url)
+        let assigned = identity.flatMap { reassignedURLs?[$0] } ?? url
+        guard SourceChapter.isImage(assigned, for: source.url), var address = URL(string: assigned) else {
+            throw AppError.message(L("Invalid source image"))
+        }
         let existing = previous.map { disk.pageURL(chapter, $0.original) }
         let cached = existing.map { FileManager.default.fileExists(atPath: $0.path) } == true
-        if cached && !revalidate, let previous { return previous }
-        var request = URLRequest(url: address)
-        request.setValue("KoharuPad/0.1", forHTTPHeaderField: "User-Agent")
-        request.setValue(referer, forHTTPHeaderField: "Referer")
-        if cached, let previous {
-            if let etag = previous.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
-            if let modified = previous.modified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
+        if cached && !revalidate, var previous {
+            previous.source = address.absoluteString
+            return previous
         }
-        let (temporary, response) = try await session.download(for: request)
+        let validators = cached ? previous : nil
+        let downloaded: (URL, HTTPURLResponse)
+        do {
+            downloaded = try await transfer(address, validators: validators)
+        } catch {
+            try Task.checkCancellation()
+            guard reassignedURLs == nil, let mangaDexChapter, let identity else { throw error }
+            let urls = try await MangaDex.imageURLs(for: mangaDexChapter)
+            let identities = urls.compactMap(MangaDex.imageIdentity)
+            guard identities.count == urls.count, identities == source.images.compactMap(MangaDex.imageIdentity),
+                  let index = identities.firstIndex(of: identity), let next = URL(string: urls[index]) else {
+                throw AppError.message(L("The MangaDex chapter changed during download. Open it again."))
+            }
+            reassignedURLs = Dictionary(uniqueKeysWithValues: zip(identities, urls))
+            address = next
+            downloaded = try await transfer(address, validators: validators)
+        }
+        let (temporary, http) = downloaded
         defer { try? FileManager.default.removeItem(at: temporary) }
-        guard let http = response as? HTTPURLResponse else { throw AppError.message(L("Invalid image response")) }
-        if http.statusCode == 304, cached, let previous { return previous }
-        guard http.statusCode == 200 else { throw AppError.message("HTTP \(http.statusCode): \(address.lastPathComponent)") }
+        if http.statusCode == 304, var previous = validators {
+            previous.source = address.absoluteString
+            return previous
+        }
         let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0, size <= 32 * 1024 * 1024,
               let image = CGImageSourceCreateWithURL(temporary as CFURL, nil),
@@ -73,10 +111,44 @@ actor SourceImages {
         let destination = disk.pageURL(chapter, filename)
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: destination.path) { try bytes.write(to: destination, options: .atomic) }
-        var page = previous?.original == filename ? previous! : MangaPage(source: url, original: filename)
+        var page = previous?.original == filename ? previous! : MangaPage(source: address.absoluteString, original: filename)
+        page.source = address.absoluteString
         page.etag = http.value(forHTTPHeaderField: "ETag")
         page.modified = http.value(forHTTPHeaderField: "Last-Modified")
         return page
+    }
+
+    private func transfer(_ address: URL, validators: MangaPage?) async throws -> (URL, HTTPURLResponse) {
+        var request = URLRequest(url: address)
+        request.setValue(mangaDexChapter == nil ? "KoharuPad/0.1" : MangaDex.userAgent, forHTTPHeaderField: "User-Agent")
+        if mangaDexChapter == nil { request.setValue(source.url, forHTTPHeaderField: "Referer") }
+        if let previous = validators {
+            if let etag = previous.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+            if let modified = previous.modified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
+        }
+        let started = Date()
+        let temporary: URL
+        let response: URLResponse
+        do {
+            (temporary, response) = try await session.download(for: request)
+        } catch {
+            try Task.checkCancellation()
+            if mangaDexChapter != nil {
+                await MangaDex.report(address, success: false, cached: false, bytes: 0, duration: max(0, Int(Date().timeIntervalSince(started) * 1000)))
+            }
+            throw error
+        }
+        let http = response as? HTTPURLResponse
+        let success = http?.statusCode == 200 || (http?.statusCode == 304 && validators != nil)
+        if mangaDexChapter != nil {
+            let size = (try? temporary.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            let cacheHit = http?.value(forHTTPHeaderField: "X-Cache")?.hasPrefix("HIT") == true
+            await MangaDex.report(address, success: success, cached: cacheHit, bytes: size, duration: max(0, Int(Date().timeIntervalSince(started) * 1000)))
+        }
+        if success, let http { return (temporary, http) }
+        try? FileManager.default.removeItem(at: temporary)
+        guard let http else { throw AppError.message(L("Invalid image response")) }
+        throw AppError.message("HTTP \(http.statusCode): \(address.lastPathComponent)")
     }
 }
 

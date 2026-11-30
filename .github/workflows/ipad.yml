@@ -47,3 +47,29 @@ jobs:
           name: KoharuPad-unsigned
           path: apps/ipad/build/KoharuPad-unsigned.ipa
           if-no-files-found: error
+      - name: Verify MangaDex source contracts on iPad Simulator
+        run: |
+          ipad="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          groups = json.load(sys.stdin)["devices"]
+          devices = (d for runtime, items in reversed(list(groups.items())) if ".iOS-" in runtime for d in items)
+          print(next(d["udid"] for d in devices if d["name"].startswith("iPad")))
+          ')"
+          xcodebuild -project KoharuPad.xcodeproj -scheme KoharuPadSimulator \
+            -configuration Debug -destination "platform=iOS Simulator,id=$ipad" \
+            -derivedDataPath DerivedData -clonedSourcePackagesDirPath Vendor/Packages \
+            -parallel-testing-enabled NO \
+            -only-testing:KoharuPadTests/ContractTests/testSourceBoundarySupportsFractionalChaptersAndRejectsOtherHosts \
+            -only-testing:KoharuPadTests/ContractTests/testMangaDexChapterLinkUsesExactOriginAndID \
+            -only-testing:KoharuPadTests/ContractTests/testMangaDexPageIdentitySurvivesNodeRotationAndStaysWithItsSource \
+            CODE_SIGNING_ALLOWED=NO test
+          xcrun simctl bootstatus "$ipad" -b
+          xcrun simctl install "$ipad" DerivedData/Build/Products/Debug-iphonesimulator/KoharuPad.app
+          xcrun simctl launch "$ipad" dev.flowerfx.koharu.ipad.simulator
+          sleep 3
+          xcrun simctl io "$ipad" screenshot build/ipad-simulator.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iPad-simulator
+          path: apps/ipad/build/ipad-simulator.png
+          if-no-files-found: error

@@ -24,7 +24,6 @@ import Observation
     var downloadingModel = false
     let translator = TranslationEngine()
     let pipeline = PagePipeline()
-    let images = SourceImages()
 
     init(disk: LibraryDisk) {
         self.disk = disk
@@ -51,13 +50,16 @@ import Observation
             do {
                 let source = try source.validated()
                 var chapter = (newCopy ? nil : chapters.first { $0.sourceURL == source.url && $0.target == preferences.target }) ?? Chapter(title: source.title, sourceURL: source.url, target: preferences.target, pages: [])
+                chapter.scanlationGroups = source.scanlationGroups
+                let images = SourceImages(source: source)
                 var pages: [MangaPage] = []
                 for (index, url) in source.images.enumerated() {
                     try Task.checkCancellation()
                     status = "\(L("Downloading")) \(index + 1)/\(source.images.count)"
                     progress = Double(index) / Double(source.images.count)
-                    let old = chapter.pages.first { $0.source == url }
-                    let page = try await images.fetch(url: url, referer: source.url, chapter: chapter.id, previous: old, revalidate: revalidate, disk: disk)
+                    let identity = MangaDex.imageIdentity(url)
+                    let old = chapter.pages.first { $0.source == url || (identity != nil && MangaDex.imageIdentity($0.source) == identity) }
+                    let page = try await images.fetch(url: url, chapter: chapter.id, previous: old, revalidate: revalidate, disk: disk)
                     pages.append(page)
                 }
                 chapter.pages = pages

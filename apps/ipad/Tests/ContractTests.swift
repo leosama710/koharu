@@ -44,6 +44,33 @@ final class ContractTests: XCTestCase {
         for url in ["http://rawkuma.net/", "https://rawkuma.net.evil.test/", "https://user@rawkuma.net/", "file:///private/test"] { XCTAssertFalse(SourceChapter.isSource(url)) }
         for url in ["http://cdn.rawkuma.com/a.jpg", "https://evil.test/a.jpg", "https://cdn.rawkuma.com:444/a.jpg"] { XCTAssertFalse(SourceChapter.isImage(url)) }
     }
+    func testMangaDexChapterLinkUsesExactOriginAndID() {
+        let id = "13acfbd4-94b1-4c5e-a091-18d08ae53855"
+        XCTAssertEqual(MangaDex.chapterID("https://mangadex.org/chapter/\(id)/1"), UUID(uuidString: id))
+        for link in [
+            "http://mangadex.org/chapter/\(id)",
+            "https://mangadex.org.evil.test/chapter/\(id)",
+            "https://user@mangadex.org/chapter/\(id)",
+            "https://mangadex.org:444/chapter/\(id)",
+            "https://mangadex.org/title/\(id)",
+        ] {
+            XCTAssertNil(MangaDex.chapterID(link))
+        }
+    }
+    func testMangaDexPageIdentitySurvivesNodeRotationAndStaysWithItsSource() throws {
+        let link = "https://mangadex.org/chapter/13acfbd4-94b1-4c5e-a091-18d08ae53855"
+        let hash = "d41d8cd98f00b204e9800998ecf8427e"
+        let path = "data/\(hash)/1-d41d8cd98f00b204e9800998ecf8427e.jpg"
+        let first = "https://uploads.mangadex.org/\(path)"
+        let rotated = "https://node1.mangadex.network/\(path)"
+        XCTAssertEqual(MangaDex.imageIdentity(first), path)
+        XCTAssertEqual(MangaDex.imageIdentity(first), MangaDex.imageIdentity(rotated))
+        XCTAssertNil(MangaDex.imageIdentity("https://mangadex.network.evil.test/\(path)"))
+        XCTAssertNil(MangaDex.imageIdentity("https://node1.mangadex.network:444/\(path)"))
+        XCTAssertThrowsError(try SourceChapter(url: link, title: "Example", images: [first, rotated]).validated())
+        XCTAssertThrowsError(try SourceChapter(url: link, title: "Example", images: ["https://cdn.rawkuma.com/a.jpg"]).validated())
+        XCTAssertNoThrow(try SourceChapter(url: link, title: "Example", images: [first]).validated())
+    }
     func testDiskReopenUndoAndClearCachePreserveOriginalAndManualText() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -21,14 +21,14 @@ import Observation
         webView.allowsBackForwardNavigationGestures = true
     }
     func go(_ address: String) {
-        guard SourceChapter.isSource(address), let url = URL(string: address) else { error = L("Enter an HTTPS Rawkuma URL"); return }
+        guard SourceChapter.isRawkuma(address), let url = URL(string: address) else { error = L("Enter an HTTPS Rawkuma URL"); return }
         self.address = address; chapter = nil; error = nil
         inspection?.cancel()
         webView.load(URLRequest(url: url))
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if action.targetFrame?.isMainFrame == true || action.targetFrame == nil {
-            decisionHandler(action.request.url.map { SourceChapter.isSource($0.absoluteString) } == true && action.targetFrame != nil ? .allow : .cancel)
+            decisionHandler(action.request.url.map { SourceChapter.isRawkuma($0.absoluteString) } == true && action.targetFrame != nil ? .allow : .cancel)
         } else { decisionHandler(.allow) }
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
@@ -54,7 +54,7 @@ import Observation
         loading = false; self.error = error.localizedDescription
     }
     func inspect() async {
-        guard let url = webView.url, SourceChapter.isSource(url.absoluteString), !webView.isLoading else { return }
+        guard let url = webView.url, SourceChapter.isRawkuma(url.absoluteString), !webView.isLoading else { return }
         do {
             let value = try await webView.evaluateJavaScript(#"""
             (() => {

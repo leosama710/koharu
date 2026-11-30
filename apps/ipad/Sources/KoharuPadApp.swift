@@ -20,29 +20,38 @@ import UIKit
     }
 }
 
-enum MainTab: Hashable { case library, browser, settings }
+enum MainTab: Hashable { case library, browser, mangaDex, settings }
 struct RootScreen: View {
     @Environment(MangaLibrary.self) private var library
     @State private var browser = RawkumaBrowser()
     @State private var selection = MainTab.library
     @State private var readerPath: [UUID] = []
+    @State private var mangaDexPath: [MangaDexRoute] = []
     var body: some View {
         @Bindable var library = library
         TabView(selection: $selection) {
             Tab(L("Library"), systemImage: "books.vertical", value: .library) {
                 NavigationStack(path: $readerPath) {
-                    LibraryScreen { url in browser.go(url); selection = .browser } browse: { selection = .browser }
+                    LibraryScreen(openSource: openSource, browse: { selection = $0 })
                         .navigationDestination(for: UUID.self) { id in
-                            ReaderScreen(chapterID: id, openSource: { url in browser.go(url); selection = .browser }).id(id)
+                            ReaderScreen(chapterID: id, openSource: openSource).id(id)
                         }
                 }
             }
             Tab("Rawkuma", systemImage: "globe", value: .browser) {
                 NavigationStack {
-                    BrowserScreen(browser: browser) { id in
-                        readerPath = [id]
-                        selection = .library
-                    }
+                    BrowserScreen(browser: browser, showLibrary: showChapter)
+                }
+            }
+            Tab("MangaDex", systemImage: "books.vertical.fill", value: .mangaDex) {
+                NavigationStack(path: $mangaDexPath) {
+                    MangaDexScreen(path: $mangaDexPath)
+                        .navigationDestination(for: MangaDexRoute.self) { route in
+                            switch route {
+                            case .manga(let id, let title): MangaDexChaptersScreen(id: id, title: title)
+                            case .chapter(let id): MangaDexChapterScreen(id: id, showLibrary: showChapter)
+                            }
+                        }
                 }
             }
             Tab(L("Settings"), systemImage: "gear", value: .settings) { NavigationStack { SettingsScreen() } }
@@ -70,12 +79,27 @@ struct RootScreen: View {
             if !library.busy { Task { await library.translator.unload() } }
         }
     }
+
+    private func openSource(_ address: String) {
+        if let id = MangaDex.chapterID(address) {
+            mangaDexPath = [.chapter(id)]
+            selection = .mangaDex
+        } else {
+            browser.go(address)
+            selection = .browser
+        }
+    }
+
+    private func showChapter(_ id: UUID) {
+        readerPath = [id]
+        selection = .library
+    }
 }
 
 struct LibraryScreen: View {
     @Environment(MangaLibrary.self) private var library
     var openSource: (String) -> Void
-    var browse: () -> Void
+    var browse: (MainTab) -> Void
     @State private var deleting: Chapter?
     @State private var deletingAll = false
     @State private var searchText = ""
@@ -89,7 +113,12 @@ struct LibraryScreen: View {
                 if library.chapters.isEmpty {
                     ContentUnavailableView {
                         Label(L("Your manga library"), systemImage: "books.vertical")
-                    } description: { Text(L("Browse Rawkuma and translate a chapter. Saved chapters stay on this device.")) } actions: { Button(L("Browse Rawkuma"), action: browse).buttonStyle(.borderedProminent) }
+                    } description: {
+                        Text(L("Choose a source to translate a chapter. Saved chapters stay on this device."))
+                    } actions: {
+                        Button(L("Browse Rawkuma")) { browse(.browser) }.buttonStyle(.borderedProminent)
+                        Button(L("Browse MangaDex")) { browse(.mangaDex) }.buttonStyle(.bordered)
+                    }
                 }
                 if !library.chapters.isEmpty && visibleChapters.isEmpty {
                     ContentUnavailableView(L("No matching chapters"), systemImage: "magnifyingglass", description: Text(L("Try another chapter title.")))
@@ -123,7 +152,12 @@ struct LibraryScreen: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button(L("Delete all chapters"), systemImage: "trash") { deletingAll = true }
                     .disabled(library.busy || library.chapters.isEmpty)
-                Button(L("Browse Rawkuma"), systemImage: "globe", action: browse)
+                Menu {
+                    Button(L("Browse Rawkuma")) { browse(.browser) }
+                    Button(L("Browse MangaDex")) { browse(.mangaDex) }
+                } label: {
+                    Label(L("Browse manga"), systemImage: "globe")
+                }
             }
         }
         .confirmationDialog(L("Delete this saved chapter?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
@@ -171,6 +205,10 @@ struct ReaderScreen: View {
                         ZoomPage(url: pageURL(page)) { offset in
                             index = min(chapter.pages.count - 1, max(0, index + offset))
                         }.id(page.id.uuidString + (original ? "original" : page.rendered ?? "source"))
+                    }
+                    if MangaDex.chapterID(chapter.sourceURL) != nil {
+                        MangaDexCredit(groups: chapter.scanlationGroups ?? [])
+                            .padding(.horizontal, 12).padding(.vertical, 5).frame(maxWidth: .infinity).background(.bar)
                     }
                 }
                 .sheet(isPresented: $editing) { TextEditorScreen(chapterID: chapterID, page: page) }
